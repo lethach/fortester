@@ -1,0 +1,87 @@
+name: VPN lab v0.3
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/local_lab_v03.py', '.github/workflows/local-v03.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vpn-lab-v03
+  cancel-in-progress: false
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install lab dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y iperf3 wireguard-tools unzip
+          sudo modprobe wireguard
+          sudo modprobe tun
+      - name: Fetch versioned release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/v03"
+          cd "$RUNNER_TEMP/v03"
+          download() {
+            local repo="$1" tag="$2" asset="$3" digest
+            gh release download "$tag" --repo "$repo" --pattern "$asset"
+            digest=$(gh api "repos/$repo/releases/tags/$tag" --jq ".assets[] | select(.name == \"$asset\") | .digest")
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "${digest#sha256:}  $asset" | sha256sum -c -
+          }
+          export_bin() {
+            local path
+            path=$(find "$PWD" -type f -name "$2" -print -quit)
+            test -n "$path"
+            chmod +x "$path"
+            echo "$1=$path" >> "$GITHUB_ENV"
+          }
+          download EasyTier/EasyTier v2.6.4 easytier-linux-x86_64-v2.6.4.zip
+          unzip -q easytier-linux-x86_64-v2.6.4.zip
+          export_bin EASYTIER_CORE easytier-core
+          if (
+            set -e
+            download juanfont/headscale v0.29.8 headscale_0.29.8_linux_amd64
+            chmod +x headscale_0.29.8_linux_amd64
+            curl -fsSL --retry 2 https://pkgs.tailscale.com/stable/tailscale_1.104.2_amd64.tgz -o ts.tgz
+            tar -xzf ts.tgz
+            export_bin TS_BIN tailscale
+            export_bin TSD_BIN tailscaled
+            echo "HS_BIN=$PWD/headscale_0.29.8_linux_amd64" >> "$GITHUB_ENV"
+          ); then echo 'Headscale prepared'; else echo 'Headscale preparation failed'; fi
+          if (
+            set -e
+            asset=$(gh api repos/vnt-dev/vnt/releases/tags/v2.0.11 --jq '.assets[].name' | grep -Ei '(linux|musl|gnu)' | grep -Ei '(x86_64|amd64|x64)' | grep -E '\.zip$' | head -1)
+            test -n "$asset"
+            download vnt-dev/vnt v2.0.11 "$asset"
+            unzip -q "$asset" -d vnt
+            export_bin VNT_BIN vnt2_cli
+            export_bin VNT_CTRL vnt2_ctrl
+            asset=$(gh api repos/vnt-dev/vnts/releases/tags/v2.0.9 --jq '.assets[].name' | grep -Ei 'x86_64.*linux' | grep -v sha256 | head -1)
+            test -n "$asset"
+            download vnt-dev/vnts v2.0.9 "$asset"
+            chmod +x "$asset"
+            echo "VNTS_BIN=$PWD/$asset" >> "$GITHUB_ENV"
+          ); then echo 'VNT prepared'; else echo 'VNT preparation failed'; fi
+      - name: Measure on same runner
+        run: |
+          python3 -m py_compile scripts/local_lab_v03.py
+          sudo --preserve-env=GITHUB_ACTIONS,EASYTIER_CORE,HS_BIN,TS_BIN,TSD_BIN,VNT_BIN,VNT_CTRL,VNTS_BIN,GITHUB_STEP_SUMMARY python3 scripts/local_lab_v03.py
+      - name: Publish reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpn-lab-v03-${{ github.run_id }}
+          path: |
+            results-local/*.csv
+            results-local/*.json
+            results-local/*.html
+            results-local/host.txt
+            results-local/tailscale-path.txt
+          retention-days: 7
