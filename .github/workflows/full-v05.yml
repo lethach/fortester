@@ -1,0 +1,108 @@
+name: VPN comparison v0.5
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/full_lab_v05.py', 'scripts/prepare_v05.sh', '.github/workflows/full-v05.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vpn-full-v05
+  cancel-in-progress: true
+jobs:
+  linux-comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y iperf3 wireguard-tools ethtool python3-yaml unzip pkg-config libssl-dev cmake
+          sudo modprobe wireguard
+          sudo modprobe tun
+          rustc --version
+          cargo --version
+      - name: Prepare pinned builds independently
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          for product in engine easytier nebula vnt tailscale netbird netmaker innernet tinyvpn; do
+            echo "::group::Prepare $product"
+            if timeout 420 bash scripts/prepare_v05.sh "$product"; then
+              echo "PREPARED $product"
+            else
+              echo "::warning::$product preparation failed or timed out"
+            fi
+            echo "::endgroup::"
+          done
+      - name: Benchmark all ready Linux adapters on same VM
+        run: |
+          /usr/bin/python3 -m py_compile scripts/full_lab_v05.py
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_STEP_SUMMARY,TS_WG_BIN,EASYTIER_CORE,NEBULA_BIN,NEBULA_CERT,VNT_BIN,HS_BIN,HS_EXAMPLE,TS_BIN,TSD_BIN,NB_BIN,NBS_BIN,NM_SERVER,NM_CLIENT,INNERNET_CLIENT,INNERNET_SERVER,TINYVPN_CLI,TINYVPN_CCS,TINYVPN_RELAY /usr/bin/python3 scripts/full_lab_v05.py
+      - name: Publish comparison and coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpn-v05-linux-${{ github.run_id }}
+          path: |
+            results-local/*.csv
+            results-local/*.json
+            results-local/*.html
+            results-local/*.txt
+          retention-days: 14
+  windows-driver-preflight:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Verify signed WireGuard Windows installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Join-Path $env:RUNNER_TEMP 'wireguard-amd64-1.1.msi'
+          Invoke-WebRequest 'https://download.wireguard.com/windows-client/wireguard-amd64-1.1.msi' -OutFile $msi
+          $sig = Get-AuthenticodeSignature $msi
+          if ($sig.Status -ne 'Valid') { throw 'Installer signature not valid' }
+          $sig.SignerCertificate.Subject
+          Get-FileHash $msi
+          $p=Start-Process msiexec.exe -ArgumentList @('/i',('"{0}"' -f $msi),'/qn','/norestart','DO_NOT_LAUNCH=1') -PassThru -Wait
+          if ($p.ExitCode -notin @(0,1641,3010)) { throw 'Install failed' }
+      - name: Local isolated tunnel interface smoke test (no throughput)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wg = Join-Path $env:ProgramFiles 'WireGuard/wg.exe'
+          $wireguard = Join-Path $env:ProgramFiles 'WireGuard/wireguard.exe'
+          $conf = Join-Path $env:RUNNER_TEMP 'FortesterLocal.conf'
+          $priv = (& $wg genkey).Trim()
+          if ($LASTEXITCODE -or !$priv) { throw 'Key generation failed' }
+          $text = "[Interface]`nPrivateKey = $priv`nAddress = 198.18.255.1/32`nListenPort = 51829`n"
+          [System.IO.File]::WriteAllText($conf,$text)
+          try {
+            $p=Start-Process $wireguard -ArgumentList @('/installtunnelservice',('"{0}"' -f $conf)) -PassThru -Wait
+            if ($p.ExitCode) { throw 'Tunnel installation failed' }
+            $ready=$false
+            for ($i=0;$i -lt 15;$i++) {
+              $adapter=Get-NetAdapter -Name 'FortesterLocal' -ErrorAction SilentlyContinue
+              if ($adapter) { $ready=$true;break }
+              Start-Sleep 1
+            }
+            if (!$ready) { throw 'WireGuard interface not found' }
+            $adapter | Select-Object Name,Status,InterfaceDescription,DriverVersion | Format-List
+            Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors
+            Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version
+            Get-CimInstance Win32_SystemDriver | Where-Object Name -Match 'WireGuard' | Select-Object Name,State,PathName
+            & $wg show FortesterLocal listen-port
+            if ($LASTEXITCODE) { throw 'Tunnel query failed' }
+            "### WireGuardNT preflight: interface created. No remote peer, no throughput measurement." >> $env:GITHUB_STEP_SUMMARY
+          } finally {
+            Start-Process $wireguard -ArgumentList @('/uninstalltunnelservice','FortesterLocal') -Wait
+            Remove-Item $conf -Force -ErrorAction SilentlyContinue
+          }
