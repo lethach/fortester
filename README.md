@@ -30,3 +30,14 @@ The **Isolated Linux VPN benchmark** workflow automatically runs on push to its 
 - Whole-VM CPU, VPN user-process RSS (not kernel memory), idle RTT p95, ICMP loss, retransmissions. CPU is shared by both endpoints and the test tools.
 - CSV, JSON, HTML and individual iperf results; status identifies failures and partial samples. Download the artifact or read the job summary.
 - This is **not** a two-VM or Windows test, a WAN/NAT test or a test of enterprise filtering. WireGuard Linux is not WireGuardNT. Tailscale, NetBird, VNT and Firezone are not yet included in the independent Linux workflow. The existing Windows workflow is unchanged and still needs a dedicated authorized endpoint.
+
+
+## v0.3 (experimental)
+Workflow: [VPN lab v0.3](../../actions/workflows/local-v03.yml). No VPS, no production credentials.
+- Retains baseline, WireGuard Linux kernel and EasyTier v2.6.4.
+- Adds experimental Tailscale 1.104.2 / Headscale 0.29.8, NetBird 0.81.2 kernel with local combined management server, VNT 2.0.11 / VNTS 2.0.9.
+- Same sequential iperf3 engine: 1/4 TCP streams, upload/download, 3 repetitions, 8 seconds each; 72 measurements planned if all six implemented entries succeed. MTU 1360 requested; Tailscale and NetBird require direct-path evidence and expected interface. VNT path is explicitly unverified and not eligible for direct-path ranking.
+- Netmaker 1.8 remains unimplemented: must provision its isolated server and registration/broker services, enroll independent netclients, verify direct kernel WireGuard endpoints, then benchmark using the same engine. Do not substitute raw WireGuard for Netmaker results.
+- Status is reported separately. Failed tests discard partial measurements from the summary. New adapters are not validated until CI actually completes them.
+- Shared Linux VM CPU includes the clients, benchmark utilities, and any local management service. No Windows, WAN, exit-node or policy-filter testing.
+- Temporary credentials never belong in the repository. Published artifacts omit raw control-plane logs.
