@@ -41,3 +41,12 @@ Workflow: [VPN lab v0.3](../../actions/workflows/local-v03.yml). No VPS, no prod
 - Status is reported separately. Failed tests discard partial measurements from the summary. New adapters are not validated until CI actually completes them.
 - Shared Linux VM CPU includes the clients, benchmark utilities, and any local management service. No Windows, WAN, exit-node or policy-filter testing.
 - Temporary credentials never belong in the repository. Published artifacts omit raw control-plane logs.
+
+
+## Engine comparison (v0.4)
+[WireGuard engine head-to-head](../../actions/workflows/wg-engine-bench.yml) isolates the Linux kernel implementation from the standalone Tailscale WireGuard-Go fork pinned to v0.0.0-20260928213032-417aef361226, the dependency in Tailscale v1.104.2. The build uses Go 1.27.3 and records module metadata. It does not use tailscaled, Headscale, magicsock, a relay, a cloud control plane, or any customer credentials.
+- Both peers on one ephemeral Ubuntu 24.04 VM, isolated network namespaces, MTU 1360, authenticated WireGuard handshake and direct underlay endpoints verified.
+- 24 saturated TCP trials: 1 and 4 streams, forward/reverse, 3 repetitions per group, 8 seconds each.
+- 6 matched offered-rate TCP upload trials at 500 Mbps; whole VM CPU and ICMP p95 latency during load.
+- CSV/JSON/HTML plus host, path and offload evidence. Whole VM CPU includes both endpoints, test tools and OS. Process RSS cannot measure kernel memory. Results are not a full Tailscale client comparison, nor Windows/WireGuardNT or Internet/NAT results.
+- Failed or incomplete engine tests are explicitly flagged; do not combine results from different runner allocations into a head-to-head ranking.
