@@ -1,0 +1,64 @@
+name: Windows VPN Benchmark
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/benchmark.yml', 'scripts/**']
+  workflow_dispatch:
+    inputs:
+      repetitions:
+        type: choice
+        options: ['3', '5']
+        default: '3'
+      seconds:
+        type: choice
+        options: ['15', '30']
+        default: '15'
+permissions:
+  contents: read
+concurrency:
+  group: vpn-benchmark
+  cancel-in-progress: false
+jobs:
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,TotalVisibleMemorySize
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/scripts/benchmark.ps1",[ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Write-Output; throw 'PowerShell parse failed' }
+  benchmark:
+    if: github.event_name == 'workflow_dispatch' && github.event.repository.private
+    needs: smoke
+    runs-on: windows-2025
+    timeout-minutes: 100
+    env:
+      TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+      TS_TARGET: ${{ secrets.TS_TARGET }}
+      NB_SETUP_KEY: ${{ secrets.NB_SETUP_KEY }}
+      NB_TARGET: ${{ secrets.NB_TARGET }}
+      NB_MANAGEMENT_URL: ${{ vars.NB_MANAGEMENT_URL }}
+      NB_VERSION: ${{ vars.NB_VERSION }}
+      ET_CONFIG: ${{ secrets.ET_CONFIG }}
+      ET_TARGET: ${{ secrets.ET_TARGET }}
+      WG_CONFIG: ${{ secrets.WG_CONFIG }}
+      WG_TARGET: ${{ secrets.WG_TARGET }}
+      BASELINE_TARGET: ${{ secrets.BASELINE_TARGET }}
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          choco install iperf3 --version=3.20.0 -y --no-progress
+          if ($LASTEXITCODE -notin @(0,1641,3010)) { throw 'iperf3 install failed' }
+      - shell: pwsh
+        run: ./scripts/benchmark.ps1 -Repetitions ${{ inputs.repetitions }} -Seconds ${{ inputs.seconds }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vpn-benchmark-${{ github.run_id }}
+          path: results/
+          retention-days: 7
