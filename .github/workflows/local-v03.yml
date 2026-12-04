@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   group: vpn-lab-v03
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   compare:
     runs-on: ubuntu-24.04
@@ -69,10 +69,33 @@ jobs:
             chmod +x "$asset"
             echo "VNTS_BIN=$PWD/$asset" >> "$GITHUB_ENV"
           ); then echo 'VNT prepared'; else echo 'VNT preparation failed'; fi
+      - name: Prepare NetBird combined server and client
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/netbird"
+          cd "$RUNNER_TEMP/netbird"
+          tag=v0.81.2
+          for binary in netbird netbird-server; do
+            asset=$(gh api "repos/netbirdio/netbird/releases/tags/$tag" --jq '.assets[].name' | grep -E "^${binary}_[0-9.]+_linux_amd64\\.tar\\.gz$" | head -1)
+            test -n "$asset"
+            gh release download "$tag" --repo netbirdio/netbird --pattern "$asset"
+            digest=$(gh api "repos/netbirdio/netbird/releases/tags/$tag" --jq ".assets[] | select(.name == \"$asset\") | .digest")
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "${digest#sha256:}  $asset" | sha256sum -c -
+            mkdir "$binary"
+            tar -xzf "$asset" -C "$binary"
+            path=$(find "$PWD/$binary" -type f -name "$binary" -print -quit)
+            test -n "$path"
+            chmod +x "$path"
+            if [[ "$binary" == netbird ]]; then echo "NB_BIN=$path" >> "$GITHUB_ENV"; else echo "NBS_BIN=$path" >> "$GITHUB_ENV"; fi
+          done
       - name: Measure on same runner
         run: |
           python3 -m py_compile scripts/local_lab_v03.py
-          sudo --preserve-env=GITHUB_ACTIONS,EASYTIER_CORE,HS_BIN,TS_BIN,TSD_BIN,VNT_BIN,VNT_CTRL,VNTS_BIN,GITHUB_STEP_SUMMARY python3 scripts/local_lab_v03.py
+          sudo --preserve-env=GITHUB_ACTIONS,EASYTIER_CORE,HS_BIN,TS_BIN,TSD_BIN,VNT_BIN,VNT_CTRL,VNTS_BIN,NB_BIN,NBS_BIN,GITHUB_STEP_SUMMARY python3 scripts/local_lab_v03.py
       - name: Publish reports
         if: always()
         uses: actions/upload-artifact@v4
