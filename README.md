@@ -50,3 +50,13 @@ Workflow: [VPN lab v0.3](../../actions/workflows/local-v03.yml). No VPS, no prod
 - 6 matched offered-rate TCP upload trials at 500 Mbps; whole VM CPU and ICMP p95 latency during load.
 - CSV/JSON/HTML plus host, path and offload evidence. Whole VM CPU includes both endpoints, test tools and OS. Process RSS cannot measure kernel memory. Results are not a full Tailscale client comparison, nor Windows/WireGuardNT or Internet/NAT results.
 - Failed or incomplete engine tests are explicitly flagged; do not combine results from different runner allocations into a head-to-head ranking.
+
+
+## v0.5 expanded comparison
+[VPN comparison v0.5](../../actions/workflows/full-v05.yml) runs the requested roster in an isolated ephemeral Linux VM: two data namespaces and a third coordination namespace on a private virtual Ethernet bridge, no default routes. Preparation uses pinned releases or commits, with independent failures recorded.
+- Baseline; WireGuard Linux kernel; the pinned Tailscale WireGuard-Go engine; EasyTier 2.6.4; Nebula 1.12.0 (offloads enabled); VNT 2.0.11 (serverless); full Tailscale 1.104.2 + Headscale 0.29.8; NetBird 0.81.2 kernel attempt; Innernet 2.0.0; TinyVPN pinned db8e5fc93532 relay attempt.
+- The full Tailscale test uses a local ephemeral TLS control server and requires direct-path evidence; NetBird requires kernel/direct evidence; Innernet verifies the kernel interface and direct peer endpoints. VNT runs without any relay or external server. TinyVPN's pinned client connect implementation explicitly requests relays, so relay results are kept out of the direct ranking.
+- Same Linux runner, requested MTU 1360, TCP 1/4 streams, forward/reverse, three 8-second trials per combination. Fixed 500 Mbps load remains implemented for the two WireGuard engines only.
+- Headscale is a coordination service, not a separate data-plane engine. Netmaker 1.8.0 binary preparation is included but isolated server/broker and independent client enrollment are not implemented yet.
+- A separate Windows Server 2025 job verifies the signed WireGuard 1.1 installer, creates a local tunnel adapter without external peers, and removes it. This is a driver smoke test, **not WireGuardNT throughput**; a second authorized reachable endpoint is still needed for Windows measurements.
+- No claims of equivalent hardware across Linux and Windows jobs. Raw results and coverage status are retained even if one adapter fails. Published reports omit control-plane logs and temporary credentials. A failed adapter, a relay run and an unimplemented test never count as zero throughput in the direct ranking.
