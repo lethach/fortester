@@ -1,0 +1,51 @@
+name: Isolated Linux VPN benchmark
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/local_lab.py', '.github/workflows/local-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: local-vpn-benchmark
+  cancel-in-progress: false
+jobs:
+  local:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install lab dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y iperf3 wireguard-tools unzip
+          sudo modprobe wireguard
+          sudo modprobe tun
+      - name: Download pinned EasyTier release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/easytier"
+          cd "$RUNNER_TEMP/easytier"
+          asset=easytier-linux-x86_64-v2.6.4.zip
+          gh release download v2.6.4 --repo EasyTier/EasyTier --pattern "$asset"
+          digest=$(gh api repos/EasyTier/EasyTier/releases/tags/v2.6.4 --jq ".assets[] | select(.name == \"$asset\") | .digest")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "${digest#sha256:}  $asset" | sha256sum -c -
+          unzip -q "$asset"
+          bin=$(find "$PWD" -type f -name easytier-core -print -quit)
+          test -n "$bin"
+          chmod +x "$bin"
+          echo "EASYTIER_CORE=$bin" >> "$GITHUB_ENV"
+      - name: Benchmark isolated peers
+        run: |
+          python3 -m py_compile scripts/local_lab.py
+          sudo --preserve-env=GITHUB_ACTIONS,EASYTIER_CORE,GITHUB_STEP_SUMMARY python3 scripts/local_lab.py
+      - name: Publish measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-vpn-lab-${{ github.run_id }}
+          path: results-local/
+          retention-days: 7
