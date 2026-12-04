@@ -1,0 +1,52 @@
+name: WireGuard engine head-to-head
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/wg_engine_bench.py', '.github/workflows/wg-engine-bench.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wg-engine-bench
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y iperf3 wireguard-tools ethtool
+          sudo modprobe wireguard
+          sudo modprobe tun
+      - name: Compile exact Tailscale v1.104.2 dependency
+        run: |
+          set -euo pipefail
+          export GOBIN="$RUNNER_TEMP/wg-engine"
+          mkdir -p "$GOBIN"
+          go install github.com/tailscale/wireguard-go@v0.0.0-20260928213032-417aef361226
+          go version -m "$GOBIN/wireguard-go"
+          go version -m "$GOBIN/wireguard-go" | grep -F 'v0.0.0-20260928213032-417aef361226'
+          echo "TS_WG_BIN=$GOBIN/wireguard-go" >> "$GITHUB_ENV"
+      - name: Benchmark both engines on same VM
+        run: |
+          python3 -m py_compile scripts/wg_engine_bench.py
+          sudo --preserve-env=GITHUB_ACTIONS,TS_WG_BIN,GITHUB_STEP_SUMMARY python3 scripts/wg_engine_bench.py
+      - name: Publish benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wg-engine-bench-${{ github.run_id }}
+          path: |
+            results-local/*.csv
+            results-local/*.json
+            results-local/*.html
+            results-local/*.txt
+            results-local/wgts-*.log
+          retention-days: 7
