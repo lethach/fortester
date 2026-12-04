@@ -1,0 +1,63 @@
+name: Self-hosted VPN comparison v0.6
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/selfhost-v06.yml', 'scripts/selfhost_v06.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vpn-selfhost-v06
+  cancel-in-progress: false
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Install benchmark and local control services
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y iperf3 wireguard-tools ethtool python3-yaml unzip mosquitto mosquitto-clients caddy
+          sudo systemctl stop mosquitto caddy || true
+          sudo modprobe wireguard
+          sudo modprobe tun
+      - name: Prepare pinned reference implementations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for product in engine nebula tailscale; do
+            if timeout 300 bash scripts/prepare_v05.sh "$product"; then
+              echo "PREPARED $product"
+            else
+              echo "::warning::$product preparation failed"
+            fi
+          done
+      - name: Pull real Netmaker and Netclient images
+        continue-on-error: true
+        run: |
+          set -e
+          docker pull gravitl/netmaker:v1.8.0
+          docker pull gravitl/netclient:v1.8.0
+          docker image inspect gravitl/netmaker:v1.8.0 gravitl/netclient:v1.8.0 --format '{{json .RepoDigests}}'
+      - name: Run focused direct-path comparison
+        run: |
+          /usr/bin/python3 -m py_compile scripts/selfhost_v06.py
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_STEP_SUMMARY,TS_WG_BIN,NEBULA_BIN,NEBULA_CERT,HS_BIN,HS_EXAMPLE,TS_BIN,TSD_BIN /usr/bin/python3 scripts/selfhost_v06.py
+      - name: Upload sanitized results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpn-selfhost-v06-${{ github.run_id }}
+          path: |
+            results-local/*.csv
+            results-local/*.json
+            results-local/*.html
+            results-local/*.txt
+          retention-days: 14
