@@ -1,0 +1,64 @@
+name: Nebula AES Windows benchmark v0.9
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/windows-nebula-peer/**', 'scripts/nebula-windows-v09.ps1', '.github/workflows/nebula-windows-v09.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fortester-nebula-windows-v09
+  cancel-in-progress: true
+jobs:
+  nebula-aes:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Download pinned upstream Windows release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip="$env:RUNNER_TEMP/nebula-windows-amd64.zip"
+          Invoke-WebRequest 'https://github.com/slackhq/nebula/releases/download/v1.12.0/nebula-windows-amd64.zip' -OutFile $zip
+          if((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'a0eabdf9932a09db63b6f40206ffae101242b0070291bdadb54a00783b0e8826'){throw 'Release SHA256 mismatch'}
+          Expand-Archive $zip "$env:RUNNER_TEMP/nebula-v09" -Force
+          $exe=Get-ChildItem "$env:RUNNER_TEMP/nebula-v09" -Filter nebula.exe -Recurse|Select-Object -First 1
+          $cert=Get-ChildItem "$env:RUNNER_TEMP/nebula-v09" -Filter nebula-cert.exe -Recurse|Select-Object -First 1
+          if(!$exe -or !$cert){throw 'Expected release binaries not found'}
+          "NEBULA_WIN_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+          "NEBULA_WIN_CERT=$($cert.FullName)" >> $env:GITHUB_ENV
+      - name: Build independent same-version Nebula peer
+        shell: pwsh
+        working-directory: scripts/windows-nebula-peer
+        run: |
+          $ErrorActionPreference='Stop'
+          go version
+          go mod tidy
+          if($LASTEXITCODE){throw 'Dependency resolution failed'}
+          go build -trimpath -o "$env:RUNNER_TEMP/fortester-nebula-peer.exe" .
+          if($LASTEXITCODE){throw 'Peer build failed'}
+          go version -m "$env:RUNNER_TEMP/fortester-nebula-peer.exe"
+      - name: Run 21 Windows AES and RIO-first trials
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null
+          $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/nebula-windows-v09.ps1').Path,[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){$errors|Format-List;throw 'PowerShell syntax invalid'}
+          & ./scripts/nebula-windows-v09.ps1 -PeerExe "$env:RUNNER_TEMP/fortester-nebula-peer.exe" -NebulaExe $env:NEBULA_WIN_EXE -CertExe $env:NEBULA_WIN_CERT
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Publish Windows-only data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nebula-windows-v09-${{ github.run_id }}
+          path: results-windows-nebula/
+          retention-days: 14
