@@ -28,6 +28,7 @@ type offered struct{
  ID uint32
  Packets uint64
  Seconds float64
+ ReadCalls uint64
 }
 type rawSource struct{
  dir string
@@ -38,6 +39,7 @@ type rawSource struct{
  last uint32
  start time.Time
  count uint64
+ reads uint64
 }
 func newSource(dir string)*rawSource{return &rawSource{dir:dir,stop:make(chan struct{})}}
 func(s *rawSource)close(){s.once.Do(func(){close(s.stop)})}
@@ -64,11 +66,11 @@ func(s *rawSource)packet(p []byte,wait bool)(int,error){
     if !s.wait(10*time.Millisecond){return 0,os.ErrClosed};continue
    }
    if r.Seconds<1||r.Seconds>15||r.RateMbps<0||r.RateMbps>4000||(r.Streams!=1&&r.Streams!=4){return 0,fmt.Errorf("invalid local request")}
-   s.r=r;s.last=r.ID;s.count=0;s.start=time.Now();s.active=true
+   s.r=r;s.last=r.ID;s.count=0;s.reads=0;s.start=time.Now();s.active=true
   }
   elapsed:=time.Since(s.start)
   if elapsed>=time.Duration(s.r.Seconds)*time.Second||s.count>=maxPackets{
-   out:=offered{s.r.ID,s.count,elapsed.Seconds()}
+   out:=offered{s.r.ID,s.count,elapsed.Seconds(),s.reads}
    if e:=atomicJSON(filepath.Join(s.dir,fmt.Sprintf("offered-%d.json",s.r.ID)),out);e!=nil{return 0,e}
    s.active=false
    if !wait{return 0,nil}
@@ -84,6 +86,7 @@ func(s *rawSource)packet(p []byte,wait bool)(int,error){
   if len(p)<packetLen{return 0,fmt.Errorf("short packet buffer")}
   buildPacket(p[:packetLen],s.r.ID,s.count,s.r.Streams)
   s.count++
+  if wait{s.reads++}
   return packetLen,nil
  }
 }
@@ -173,10 +176,10 @@ func receive(dir string,r request)error{
  wg.Wait()
  var unique,dupe,reordered uint64
  for i,c:=range counts{if errs[i]!=nil{return errs[i]};unique+=c.unique;dupe+=c.duplicate;reordered+=c.reordered}
- if sent.Packets==0||sent.Seconds<=0||unique>sent.Packets{return fmt.Errorf("invalid packet counts")}
+ if sent.Packets==0||sent.ReadCalls==0||sent.Seconds<=0||unique>sent.Packets{return fmt.Errorf("invalid packet counts")}
  return json.NewEncoder(os.Stdout).Encode(map[string]any{
   "id":r.ID,"streams":r.Streams,"target_mbps":r.RateMbps,
-  "seconds":sent.Seconds,"offered_packets":sent.Packets,"received_packets":unique,
+  "seconds":sent.Seconds,"read_calls":sent.ReadCalls,"mean_packets_per_read":float64(sent.Packets)/float64(sent.ReadCalls),"offered_packets":sent.Packets,"received_packets":unique,
   "offered_mbps":float64(sent.Packets*payload)*8/sent.Seconds/1e6,
   "received_mbps":float64(unique*payload)*8/sent.Seconds/1e6,
   "received_bytes":unique*payload,"loss_pct":100*float64(sent.Packets-unique)/float64(sent.Packets),
