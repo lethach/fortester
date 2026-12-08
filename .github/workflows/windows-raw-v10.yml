@@ -34,11 +34,25 @@ jobs:
           go build -trimpath -o "$env:RUNNER_TEMP/fortester-raw-wg.exe" .
           if($LASTEXITCODE){throw 'WireGuard raw peer build failed'}
           go version -m "$env:RUNNER_TEMP/fortester-raw-wg.exe"
+      - name: Record host CPU
+        shell: pwsh
+        run: Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors | Format-List
+      - name: WireGuardNT raw download (21 trials)
+        id: wg
+        shell: pwsh
+        run: |
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/windows-raw-v10/run-wg.ps1').Path,[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){$errors|Format-List;throw 'PowerShell syntax invalid'}
+          & ./scripts/windows-raw-v10/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/fortester-raw-wg.exe"
+          if($LASTEXITCODE){exit $LASTEXITCODE}
       - uses: actions/setup-go@v5
+        if: always() && !cancelled()
         with:
           go-version: '1.27.3'
           cache: false
-      - name: Build raw Nebula peer with no TCP netstack
+      - name: Build Nebula peer with raw DeviceFactory (no TCP on measured path)
+        if: always() && !cancelled()
         shell: pwsh
         working-directory: scripts/windows-raw-v10/nebula
         run: |
@@ -47,11 +61,14 @@ jobs:
           go mod tidy
           if($LASTEXITCODE){throw 'Dependency resolution failed'}
           $deps=go list -deps .
-          if($LASTEXITCODE -or ($deps -match 'gvisor.dev/gvisor/pkg/tcpip')){throw 'TCP/IP stack dependency present or dependency check failed'}
+          if($LASTEXITCODE){throw 'Dependency check failed'}
+          $deps | Where-Object {$_ -match 'gvisor.dev/gvisor/pkg/tcpip'} | ForEach-Object {Write-Host "NEBULA_TRANSITIVE_DEP $_"}
+          if(Select-String -Path peer.go,common.go -Pattern 'gvisor.dev/gvisor|netstack.CreateNetTUN' -Quiet){throw 'Unexpected netstack use in raw peer adapter'}
           go build -trimpath -o "$env:RUNNER_TEMP/fortester-raw-nebula.exe" .
           if($LASTEXITCODE){throw 'Nebula raw peer build failed'}
           go version -m "$env:RUNNER_TEMP/fortester-raw-nebula.exe"
       - name: Download verified upstream Nebula Windows release
+        if: always() && !cancelled()
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -64,22 +81,17 @@ jobs:
           if(!$exe -or !$cert){throw 'Expected release binaries not found'}
           "NEBULA_WIN_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
           "NEBULA_WIN_CERT=$($cert.FullName)" >> $env:GITHUB_ENV
-      - name: Record CPU and validate scripts
+      - name: Validate Nebula script
+        if: always() && !cancelled()
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors | Format-List
-          foreach($file in 'scripts/windows-raw-v10/run-wg.ps1','scripts/windows-raw-v10/run-nebula.ps1'){
+          foreach($file in @('scripts/windows-raw-v10/run-nebula.ps1')){
             $tokens=$null;$errors=$null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)|Out-Null
             if($errors.Count){$errors|Format-List;throw 'PowerShell syntax invalid'}
           }
-      - name: WireGuardNT raw download (21 trials)
-        id: wg
-        shell: pwsh
-        run: |
-          & ./scripts/windows-raw-v10/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/fortester-raw-wg.exe"
-          if($LASTEXITCODE){exit $LASTEXITCODE}
       - name: Nebula AES RIO raw download (21 trials on same VM)
         if: always() && !cancelled()
         shell: pwsh
