@@ -49,7 +49,12 @@ function CheckPath {
  if(!($r|Where-Object InterfaceIndex -eq $a.ifIndex)){throw 'Target not routed via WireGuardNT'}
  if(!(Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4|Where-Object IPAddress -eq $source)){throw 'Tunnel source missing'}
  $ipif=Get-NetIPInterface -InterfaceIndex $a.ifIndex -AddressFamily IPv4
- if($ipif.NlMtuBytes -ne 1360){throw 'MTU mismatch'}
+ # NlMtuBytes is the cmdlet parameter; MSFT_NetIPInterface exposes NlMtu.
+ $actualMtu=$ipif.NlMtu
+ if($null -eq $actualMtu){$actualMtu=$ipif.CimInstanceProperties['NlMtu'].Value}
+ if($null -eq $actualMtu){throw 'Cannot read actual interface MTU'}
+ Write-Host "WINDOWS_MTU actual=$actualMtu expected=1360"
+ if([int]$actualMtu -ne 1360){throw "MTU mismatch actual=$actualMtu expected=1360"}
  $ep=(& $wg show $adapterName endpoints|Select-Object -First 1)
  if($LASTEXITCODE -or $ep -notmatch '127\.0\.0\.1:51821\s*$'){throw 'Unexpected peer endpoint'}
  return $a
@@ -192,7 +197,13 @@ Endpoint = 127.0.0.1:51821
   Start-Sleep -Seconds 1
  }
  if(!$a){throw 'WireGuardNT adapter not found'}
- $a=CheckPath
+ # Wait for the tunnel service to finish network configuration; never skip validation.
+ $pathReady=$false
+ for($i=0;$i -lt 20;$i++){
+  try{$a=CheckPath;$pathReady=$true;break}
+  catch{if($i -eq 19){throw};Start-Sleep -Seconds 1}
+ }
+ if(!$pathReady){throw 'Tunnel path not ready'}
  $a|Select-Object Name,InterfaceDescription,DriverVersion,Status,ifIndex|ConvertTo-Json|Set-Content "$root/driver.json"
  Get-CimInstance Win32_SystemDriver|Where-Object Name -Match 'WireGuard'|Select-Object Name,State,PathName|ConvertTo-Json|Set-Content "$root/system-driver.json"
  $stage='validate encrypted TCP warmup'
