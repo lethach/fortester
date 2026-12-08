@@ -82,8 +82,8 @@ func(s *rawSource)next(p []byte)(int,error){
 }
 func buildPacket(p []byte,id uint32,seq uint64,streams int){
  // IPv4 UDP checksum 0 is valid; IPv4 header checksum is computed.
- // Do not clear the full payload on every packet; zero/reused payload is fine.
- clear(p[:44])
+ // Initialize synthetic payload; never expose prior buffer contents.
+ clear(p)
  p[0]=0x45
  binary.BigEndian.PutUint16(p[2:4],packetLen)
  binary.BigEndian.PutUint16(p[4:6],uint16(seq))
