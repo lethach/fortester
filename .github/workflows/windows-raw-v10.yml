@@ -1,0 +1,99 @@
+name: Windows raw UDP download benchmark v0.10
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/windows-raw-v10/**', '.github/workflows/windows-raw-v10.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fortester-windows-raw-v10
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache: false
+      - name: Build raw WireGuard peer with no TCP netstack
+        shell: pwsh
+        working-directory: scripts/windows-raw-v10/wg
+        run: |
+          $ErrorActionPreference='Stop'
+          Copy-Item ../common.go ./common.go
+          go mod tidy
+          if($LASTEXITCODE){throw 'Dependency resolution failed'}
+          $deps=go list -deps .
+          if($LASTEXITCODE -or ($deps -match 'gvisor.dev/gvisor/pkg/tcpip')){throw 'TCP/IP stack dependency present or dependency check failed'}
+          go build -trimpath -o "$env:RUNNER_TEMP/fortester-raw-wg.exe" .
+          if($LASTEXITCODE){throw 'WireGuard raw peer build failed'}
+          go version -m "$env:RUNNER_TEMP/fortester-raw-wg.exe"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Build raw Nebula peer with no TCP netstack
+        shell: pwsh
+        working-directory: scripts/windows-raw-v10/nebula
+        run: |
+          $ErrorActionPreference='Stop'
+          Copy-Item ../common.go ./common.go
+          go mod tidy
+          if($LASTEXITCODE){throw 'Dependency resolution failed'}
+          $deps=go list -deps .
+          if($LASTEXITCODE -or ($deps -match 'gvisor.dev/gvisor/pkg/tcpip')){throw 'TCP/IP stack dependency present or dependency check failed'}
+          go build -trimpath -o "$env:RUNNER_TEMP/fortester-raw-nebula.exe" .
+          if($LASTEXITCODE){throw 'Nebula raw peer build failed'}
+          go version -m "$env:RUNNER_TEMP/fortester-raw-nebula.exe"
+      - name: Download verified upstream Nebula Windows release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip="$env:RUNNER_TEMP/nebula-windows-amd64.zip"
+          Invoke-WebRequest 'https://github.com/slackhq/nebula/releases/download/v1.12.0/nebula-windows-amd64.zip' -OutFile $zip
+          if((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'a0eabdf9932a09db63b6f40206ffae101242b0070291bdadb54a00783b0e8826'){throw 'Release SHA256 mismatch'}
+          Expand-Archive $zip "$env:RUNNER_TEMP/nebula-v10" -Force
+          $exe=Get-ChildItem "$env:RUNNER_TEMP/nebula-v10" -Filter nebula.exe -Recurse|Select-Object -First 1
+          $cert=Get-ChildItem "$env:RUNNER_TEMP/nebula-v10" -Filter nebula-cert.exe -Recurse|Select-Object -First 1
+          if(!$exe -or !$cert){throw 'Expected release binaries not found'}
+          "NEBULA_WIN_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+          "NEBULA_WIN_CERT=$($cert.FullName)" >> $env:GITHUB_ENV
+      - name: Record CPU and validate scripts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors | Format-List
+          foreach($file in 'scripts/windows-raw-v10/run-wg.ps1','scripts/windows-raw-v10/run-nebula.ps1'){
+            $tokens=$null;$errors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)|Out-Null
+            if($errors.Count){$errors|Format-List;throw 'PowerShell syntax invalid'}
+          }
+      - name: WireGuardNT raw download (21 trials)
+        id: wg
+        shell: pwsh
+        run: |
+          & ./scripts/windows-raw-v10/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/fortester-raw-wg.exe"
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Nebula AES RIO raw download (21 trials on same VM)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          if(!(Test-Path "$env:RUNNER_TEMP/fortester-raw-nebula.exe") -or !$env:NEBULA_WIN_EXE){throw 'Nebula prerequisites missing'}
+          if(Get-NetIPAddress -IPAddress '198.18.77.1' -ErrorAction SilentlyContinue){throw 'Previous tunnel not cleaned up; do not reuse overlay'}
+          & ./scripts/windows-raw-v10/run-nebula.ps1 -PeerExe "$env:RUNNER_TEMP/fortester-raw-nebula.exe" -NebulaExe $env:NEBULA_WIN_EXE -CertExe $env:NEBULA_WIN_CERT
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Publish raw download measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-raw-v10-${{ github.run_id }}
+          path: |
+            results-raw-wg/
+            results-raw-nebula/
+          retention-days: 14
