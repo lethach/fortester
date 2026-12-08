@@ -1,0 +1,52 @@
+name: WireGuardNT Windows benchmark v0.8
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/windows-peer/**', 'scripts/wireguardnt-v08.ps1', '.github/workflows/windows-nt-v08.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fortester-windows-nt-v08
+  cancel-in-progress: true
+jobs:
+  wireguardnt:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache: false
+      - name: Build pinned upstream WireGuard netstack peer
+        shell: pwsh
+        working-directory: scripts/windows-peer
+        run: |
+          $ErrorActionPreference='Stop'
+          go version
+          go mod tidy
+          if($LASTEXITCODE){throw 'Dependency resolution failed'}
+          go build -trimpath -o "$env:RUNNER_TEMP/fortester-peer.exe" .
+          if($LASTEXITCODE){throw 'Peer build failed'}
+          go version -m "$env:RUNNER_TEMP/fortester-peer.exe"
+          if($LASTEXITCODE){throw 'Module evidence failed'}
+      - name: Validate PowerShell and run 21 verified Windows TCP trials
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null
+          $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/wireguardnt-v08.ps1').Path,[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){$errors|Format-List;throw 'PowerShell syntax invalid'}
+          & ./scripts/wireguardnt-v08.ps1 -PeerExe "$env:RUNNER_TEMP/fortester-peer.exe"
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Publish Windows-only measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wireguardnt-v08-${{ github.run_id }}
+          path: results-windows-nt/
+          retention-days: 14
