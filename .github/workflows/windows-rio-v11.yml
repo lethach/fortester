@@ -1,0 +1,199 @@
+name: Windows RIO and batch ablation v0.11
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/windows-rio-v11/**', '.github/workflows/windows-rio-v11.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fortester-windows-rio-v11
+  cancel-in-progress: true
+jobs:
+  ablation:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Build pinned WireGuard raw peers and Nebula control
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors | Format-List
+          go version
+          foreach($engine in 'upstream','tailscale','nebula'){
+            $path=if($engine -eq 'nebula'){'scripts/windows-raw-v10/nebula'}else{"scripts/windows-rio-v11/$engine"}
+            $common=if($engine -eq 'nebula'){'scripts/windows-raw-v10/common.go'}else{'scripts/windows-rio-v11/common.go'}
+            Copy-Item $common "$path/common.go" -Force
+            Push-Location $path
+            try{
+              go mod tidy
+              if($LASTEXITCODE){throw "$engine dependency resolution failed"}
+              $deps=go list -deps .
+              if($LASTEXITCODE){throw "$engine dependency check failed"}
+              if($engine -ne 'nebula' -and ($deps -match 'gvisor.dev/gvisor/pkg/tcpip')){throw 'Unexpected TCP/IP stack dependency'}
+              go build -trimpath -o "$env:RUNNER_TEMP/raw-v11-$engine.exe" .
+              if($LASTEXITCODE){throw "$engine build failed"}
+              go version -m "$env:RUNNER_TEMP/raw-v11-$engine.exe"
+            }finally{Pop-Location}
+          }
+      - name: Install signed WireGuard Windows 1.1 once
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force results-rio-v11|Out-Null
+          $msi=Join-Path $env:RUNNER_TEMP 'wireguard-amd64-1.1.msi'
+          Invoke-WebRequest 'https://download.wireguard.com/windows-client/wireguard-amd64-1.1.msi' -OutFile $msi
+          $sig=Get-AuthenticodeSignature $msi
+          if($sig.Status -ne 'Valid'){throw 'MSI signature invalid'}
+          [pscustomobject]@{status="$($sig.Status)";signer=$sig.SignerCertificate.Subject;sha256=(Get-FileHash $msi -Algorithm SHA256).Hash}|ConvertTo-Json|Set-Content results-rio-v11/msi.json
+          $p=Start-Process msiexec.exe -ArgumentList @('/i',('"{0}"' -f $msi),'/qn','/norestart','DO_NOT_LAUNCH=1') -Wait -PassThru
+          if($p.ExitCode -notin @(0,1641,3010)){throw 'MSI install failed'}
+          foreach($file in 'scripts/windows-rio-v11/run-wg.ps1','scripts/windows-rio-v11/run-nebula.ps1'){
+            $tokens=$null;$errors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)|Out-Null
+            if($errors.Count){$errors|Format-List;throw 'PowerShell syntax invalid'}
+          }
+      - name: upstream std batch 1 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-upstream.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-upstream.exe" -Engine upstream -Bind std -Batch 1
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: upstream rio batch 1 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-upstream.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-upstream.exe" -Engine upstream -Bind rio -Batch 1
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: tailscale rio batch 1 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-tailscale.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-tailscale.exe" -Engine tailscale -Bind rio -Batch 1
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: upstream rio batch 8 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-upstream.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-upstream.exe" -Engine upstream -Bind rio -Batch 8
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: tailscale rio batch 8 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-tailscale.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-tailscale.exe" -Engine tailscale -Bind rio -Batch 8
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: upstream rio batch 16 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-upstream.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-upstream.exe" -Engine upstream -Bind rio -Batch 16
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: tailscale rio batch 16 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-tailscale.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-tailscale.exe" -Engine tailscale -Bind rio -Batch 16
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: upstream std batch 32 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-upstream.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-upstream.exe" -Engine upstream -Bind std -Batch 32
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: upstream rio batch 32 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-upstream.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-upstream.exe" -Engine upstream -Bind rio -Batch 32
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: tailscale rio batch 32 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-tailscale.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-tailscale.exe" -Engine tailscale -Bind rio -Batch 32
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: upstream rio batch 64 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-upstream.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-upstream.exe" -Engine upstream -Bind rio -Batch 64
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: tailscale rio batch 64 (6 trials)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-tailscale.exe") -or !(Test-Path results-rio-v11/msi.json)){throw 'Prerequisites missing'}
+          & ./scripts/windows-rio-v11/run-wg.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-tailscale.exe" -Engine tailscale -Bind rio -Batch 64
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Download verified Nebula Windows release
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip="$env:RUNNER_TEMP/nebula-windows-amd64.zip"
+          Invoke-WebRequest 'https://github.com/slackhq/nebula/releases/download/v1.12.0/nebula-windows-amd64.zip' -OutFile $zip
+          if((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'a0eabdf9932a09db63b6f40206ffae101242b0070291bdadb54a00783b0e8826'){throw 'Release SHA256 mismatch'}
+          Expand-Archive $zip "$env:RUNNER_TEMP/nebula-v11" -Force
+          $exe=Get-ChildItem "$env:RUNNER_TEMP/nebula-v11" -Filter nebula.exe -Recurse|Select-Object -First 1
+          $cert=Get-ChildItem "$env:RUNNER_TEMP/nebula-v11" -Filter nebula-cert.exe -Recurse|Select-Object -First 1
+          if(!$exe -or !$cert){throw 'Expected release binaries not found'}
+          "NEBULA_WIN_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+          "NEBULA_WIN_CERT=$($cert.FullName)" >> $env:GITHUB_ENV
+      - name: Nebula AES RIO control (6 trials on same VM)
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path "$env:RUNNER_TEMP/raw-v11-nebula.exe") -or !$env:NEBULA_WIN_EXE){throw 'Nebula prerequisites missing'}
+          if(Get-NetIPAddress -IPAddress '198.18.77.1' -ErrorAction SilentlyContinue){throw 'Previous tunnel not cleaned up'}
+          & ./scripts/windows-rio-v11/run-nebula.ps1 -PeerExe "$env:RUNNER_TEMP/raw-v11-nebula.exe" -NebulaExe $env:NEBULA_WIN_EXE -CertExe $env:NEBULA_WIN_CERT
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Consolidate evidence
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force results-rio-v11|Out-Null
+          $rows=@(Get-ChildItem results-rio-v11 -Filter measurements.csv -Recurse | ForEach-Object {Import-Csv $_.FullName})
+          $summary=@(Get-ChildItem results-rio-v11 -Filter summary.json -Recurse | ForEach-Object {Get-Content $_.FullName -Raw|ConvertFrom-Json})
+          ConvertTo-Json -InputObject $summary -Depth 8|Set-Content results-rio-v11/all-summary.json
+          $rows|Export-Csv results-rio-v11/all-measurements.csv -NoTypeInformation
+          Write-Host "V11_TOTAL $($rows.Count)/78"
+          "### RIO and batch ablation: $($rows.Count)/78 verified trials" >> $env:GITHUB_STEP_SUMMARY
+          if($rows.Count -ne 78){throw 'Incomplete experiment; partial results preserved'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-rio-v11-${{ github.run_id }}
+          path: results-rio-v11/
+          retention-days: 14
