@@ -125,7 +125,7 @@ func(v *virtualPeer) WriteNotify(){select{case v.notify<-struct{}{}:default:}}
 func(v *virtualPeer) Read(p []byte)(int,error){
  for{
   pkt:=v.ep.Read()
-  if !pkt.IsNil(){
+  if pkt != nil{
    view:=pkt.ToView()
    pkt.DecRef()
    n,err:=view.Read(p)
