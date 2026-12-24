@@ -1,0 +1,75 @@
+name: Windows bottleneck measurement v0.12
+on:
+  push:
+    branches: [v0.12-measure]
+    paths: ['scripts/windows-v12/**', '.github/workflows/windows-v12.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fortester-windows-v12-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  measure:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      # Each shard is a separate VM: the unit of replication between machines.
+      matrix:
+        shard: [1, 2, 3]
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: scripts/windows-v12
+    env:
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: scripts/windows-v12/go.sum
+      - name: Unit tests
+        run: go test ./...
+      - name: Verified Nebula release and rebuilt engine
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip="$env:RUNNER_TEMP/nebula.zip"
+          Invoke-WebRequest 'https://github.com/slackhq/nebula/releases/download/v1.12.0/nebula-windows-amd64.zip' -OutFile $zip
+          if((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'a0eabdf9932a09db63b6f40206ffae101242b0070291bdadb54a00783b0e8826'){throw 'Release SHA256 mismatch'}
+          Expand-Archive $zip "$env:RUNNER_TEMP/nebula" -Force
+          $dir=(Get-ChildItem "$env:RUNNER_TEMP/nebula" -Filter nebula.exe -Recurse|Select-Object -First 1).DirectoryName
+          go build -trimpath -o "$dir/lab.exe" .
+          if($LASTEXITCODE){throw 'build failed'}
+          "NEBULA_DIR=$dir" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force results|Out-Null
+          go version -m "$dir/nebula.exe" | Tee-Object results/build-release.txt
+          go version -m "$dir/lab.exe" | Tee-Object results/build-lab.txt
+      - name: Smoke, every arm and case
+        run: |
+          & "$env:NEBULA_DIR/lab.exe" bench -release $env:NEBULA_DIR -out results/smoke -smoke
+          exit $LASTEXITCODE
+      - name: Measure
+        run: |
+          & "$env:NEBULA_DIR/lab.exe" bench -release $env:NEBULA_DIR -out results/measure -blocks 3 -seed ${{ github.run_id }}${{ matrix.shard }}
+          exit $LASTEXITCODE
+      - name: Profile summaries
+        if: always()
+        run: |
+          foreach($f in Get-ChildItem results/measure -Filter *.pprof -ErrorAction SilentlyContinue){
+            foreach($loop in 'listenIn','listenOut'){
+              Write-Host "V12_PROFILE $($f.BaseName) $loop"
+              go tool pprof -top -cum -nodecount=45 -focus="nebula.\(\*Interface\).$loop" $f.FullName 2>$null |
+                Tee-Object "results/measure/$($f.BaseName)-$loop.txt"
+            }
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-v12-${{ github.run_id }}-${{ matrix.shard }}
+          path: scripts/windows-v12/results/
+          retention-days: 90
