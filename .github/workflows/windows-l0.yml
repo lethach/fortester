@@ -1,0 +1,59 @@
+name: Windows UDP send probe L0
+on:
+  push:
+    branches: [v0.12-measure]
+    paths: ['scripts/windows-l0/**', '.github/workflows/windows-l0.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fortester-windows-l0-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      # Each shard is a separate VM. Machines vary more than repeats on one
+      # machine, so replication goes into shards, which also run in parallel.
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: scripts/windows-l0
+    env:
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: scripts/windows-l0/go.sum
+      - name: Unit tests
+        run: go test ./...
+      - name: Build, with the Wintun driver from the verified Nebula release
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip="$env:RUNNER_TEMP/nebula.zip"
+          Invoke-WebRequest 'https://github.com/slackhq/nebula/releases/download/v1.12.0/nebula-windows-amd64.zip' -OutFile $zip
+          if((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'a0eabdf9932a09db63b6f40206ffae101242b0070291bdadb54a00783b0e8826'){throw 'Release SHA256 mismatch'}
+          Expand-Archive $zip "$env:RUNNER_TEMP/nebula" -Force
+          $dll=Get-ChildItem "$env:RUNNER_TEMP/nebula" -Filter wintun.dll -Recurse|Where-Object FullName -match 'amd64'|Select-Object -First 1
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/l0"|Out-Null
+          Copy-Item $dll.FullName "$env:RUNNER_TEMP/l0/wintun.dll"
+          go build -trimpath -o "$env:RUNNER_TEMP/l0/l0.exe" .
+          if($LASTEXITCODE){throw 'build failed'}
+      - name: Measure
+        run: |
+          & "$env:RUNNER_TEMP/l0/l0.exe" -tun -out results -blocks 1 -warm 300ms -window 1500ms -seed ${{ github.run_id }}${{ matrix.shard }}
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-l0-${{ github.run_id }}-${{ matrix.shard }}
+          path: scripts/windows-l0/results/
+          retention-days: 90
