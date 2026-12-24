@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"math/rand"
@@ -69,7 +70,7 @@ type lab struct {
 type cpuTimes struct{ User, Kernel float64 } // seconds
 
 type row struct {
-	Kind        string              `json:"kind"` // trial or profile
+	Kind        string              `json:"kind"` // trial, profile or crash
 	Block       int                 `json:"block"`
 	Order       int                 `json:"order"`
 	Arm         string              `json:"arm"`
@@ -147,37 +148,57 @@ func bench(fs *flag.FlagSet, args []string) error {
 	order := 0
 	for b := 1; b <= l.blocks; b++ {
 		for _, a := range rng.Perm(len(allArms)) {
-			cases := rng.Perm(len(allCases))
-			err = l.withArm(allArms[a], func(s *session) error {
-				for _, c := range cases {
-					order++
-					if err := l.trial(s, b, order, allCases[c], false); err != nil {
-						return fmt.Errorf("%s %s: %w", allArms[a], allCases[c].name(), err)
-					}
-				}
-				return nil
-			})
-			if err != nil {
+			if err = l.runCases(allArms[a], b, &order, rng.Perm(len(allCases)), false); err != nil {
 				return err
 			}
 		}
 	}
 	// Profiling perturbs the engine, so it never shares a trial with the numbers above.
 	for _, arm := range []string{"built", "null"} {
-		err = l.withArm(arm, func(s *session) error {
-			for _, c := range allCases {
-				order++
-				if err := l.trial(s, 0, order, c, true); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil {
+		if err = l.runCases(arm, 0, &order, rng.Perm(len(allCases)), true); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+var errExited = errors.New("process exited")
+
+// runCases runs the cases in one session. An engine that dies is a result: it is
+// recorded, and the remaining cases continue in a fresh session.
+func (l *lab) runCases(arm string, block int, order *int, cases []int, prof bool) error {
+	for len(cases) > 0 {
+		err := l.withArm(arm, func(s *session) error {
+			for len(cases) > 0 {
+				c := allCases[cases[0]]
+				cases = cases[1:]
+				*order++
+				if err := l.trial(s, block, *order, c, prof); err != nil {
+					if errors.Is(err, errExited) {
+						if err := l.record(row{Kind: "crash", Block: block, Order: *order, Arm: arm, Case: c.name(), TargetMbps: c.RateMbps, Payload: c.Payload}); err != nil {
+							return err
+						}
+					}
+					return fmt.Errorf("%s %s: %w", arm, c.name(), err)
+				}
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, errExited) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *lab) record(r row) error {
+	line, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("V12_ROW %s\n", line)
+	_, err = l.rows.Write(append(line, '\n'))
+	return err
 }
 
 func (l *lab) configs() error {
@@ -412,7 +433,7 @@ func (s *session) snap(from, to string) (snapshot, error) {
 			return v, fmt.Errorf("%s: %w", n, err)
 		}
 		if e != (windows.Filetime{}) {
-			return v, fmt.Errorf("%s exited", n)
+			return v, fmt.Errorf("%s: %w", n, errExited)
 		}
 		v.cpu[n] = cpuTimes{seconds(u), seconds(k)}
 	}
@@ -496,11 +517,5 @@ func (l *lab) trial(s *session, block, order int, c caseSpec, prof bool) error {
 	if pkts > 0 {
 		r.UsPerPacket["system"] = (b.busy - a.busy) * 1e6 / pkts
 	}
-	line, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("V12_ROW %s\n", line)
-	_, err = l.rows.Write(append(line, '\n'))
-	return err
+	return l.record(r)
 }

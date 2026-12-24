@@ -267,14 +267,9 @@ type app struct {
 }
 
 type appSend struct {
-	sent, errs [streams]paddedCount
-	left       atomic.Int32
+	sent, errs atomic.Uint64
+	done       atomic.Bool
 	elapsed    atomic.Int64
-}
-
-type paddedCount struct {
-	atomic.Uint64
-	_ [56]byte
 }
 
 func (a *app) listen(spec runSpec) error {
@@ -339,35 +334,35 @@ func (a *app) begin(spec runSpec) error {
 		conns = append(conns, c)
 	}
 	s := &appSend{}
-	s.left.Store(streams)
-	start := time.Now()
-	for i, c := range conns {
-		go func() {
-			defer c.Close()
-			b := make([]byte, spec.Payload)
-			var n uint64
-			for {
-				if time.Since(start) >= time.Duration(spec.Millis)*time.Millisecond || n*streams+uint64(i) >= maxSeq {
-					break
-				}
-				if spec.RateMbps > 0 {
-					if d := due(start, n, spec.Payload, float64(spec.RateMbps)/streams); d > sleepSlack {
-						time.Sleep(d)
-						continue
-					}
-				}
-				putPayload(b, spec.ID, n*streams+uint64(i))
-				n++
-				if _, err := c.Write(b); err != nil {
-					s.errs[i].Add(1)
-				}
-				s.sent[i].Store(n)
-			}
-			if s.left.Add(-1) == 0 {
-				s.elapsed.Store(int64(time.Since(start)))
+	// One goroutine for all four flows. Wintun 0.14.1 corrupts its ring when several
+	// threads send while it is full (fixed upstream in dd050927, unreleased), which
+	// makes Nebula 1.12.0 exit: https://github.com/slackhq/nebula/issues/2072
+	go func() {
+		defer func() {
+			for _, c := range conns {
+				c.Close()
 			}
 		}()
-	}
+		b := make([]byte, spec.Payload)
+		start := time.Now()
+		var n uint64
+		for time.Since(start) < time.Duration(spec.Millis)*time.Millisecond && n < maxSeq {
+			if spec.RateMbps > 0 {
+				if d := due(start, n, spec.Payload, float64(spec.RateMbps)); d > sleepSlack {
+					time.Sleep(d)
+					continue
+				}
+			}
+			putPayload(b, spec.ID, n)
+			if _, err := conns[n%streams].Write(b); err != nil {
+				s.errs.Add(1)
+			}
+			n++
+			s.sent.Store(n)
+		}
+		s.elapsed.Store(int64(time.Since(start)))
+		s.done.Store(true)
+	}()
 	a.mu.Lock()
 	a.send = s
 	a.mu.Unlock()
@@ -380,11 +375,7 @@ func (a *app) counts() counts {
 	a.mu.Unlock()
 	var c counts
 	if s != nil {
-		for i := range s.sent {
-			c.Sent += s.sent[i].Load()
-			c.SendErrors += s.errs[i].Load()
-		}
-		c.SendDone = s.left.Load() == 0
+		c.Sent, c.SendErrors, c.SendDone = s.sent.Load(), s.errs.Load(), s.done.Load()
 		c.SendMillis = float64(s.elapsed.Load()) / 1e6
 	}
 	r.fill(&c)
