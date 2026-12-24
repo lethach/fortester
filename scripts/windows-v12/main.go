@@ -88,7 +88,7 @@ func engine(path, tun, addr string) error {
 	case "wintun": // nil selects Nebula's own Windows device
 	case "null":
 		factory = func(_ *config.C, _ *slog.Logger, n []netip.Prefix, _ int) (overlay.Device, error) {
-			dev = &synthDevice{synth: newSynth(), networks: n}
+			dev = &synthDevice{synth: newSynth(n[0].Addr().String()), networks: n}
 			return dev, nil
 		}
 	default:

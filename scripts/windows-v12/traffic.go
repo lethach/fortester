@@ -135,15 +135,16 @@ func (r *receiver) fill(c *counts) {
 // ---- synthetic tunnel device traffic: generated inside Read, counted inside Write ----
 
 type synth struct {
-	mu    sync.Mutex
-	next  *genRun
-	wake  chan struct{}
-	stop  chan struct{}
-	once  sync.Once
-	cur   *genRun // owned by the single reader goroutine
-	last  atomic.Pointer[genRun]
-	recv  atomic.Pointer[receiver]
-	rxAll atomic.Uint64
+	src, dst string
+	mu       sync.Mutex
+	next     *genRun
+	wake     chan struct{}
+	stop     chan struct{}
+	once     sync.Once
+	cur      *genRun // owned by the single reader goroutine
+	last     atomic.Pointer[genRun]
+	recv     atomic.Pointer[receiver]
+	rxAll    atomic.Uint64
 }
 
 type genRun struct {
@@ -156,12 +157,19 @@ type genRun struct {
 	elapsed atomic.Int64
 }
 
-func newSynth() *synth { return &synth{wake: make(chan struct{}, 1), stop: make(chan struct{})} }
+// newSynth builds the device that owns src; it sends to the other tunnel address.
+func newSynth(src string) *synth {
+	dst := hostIP
+	if src == hostIP {
+		dst = peerIP
+	}
+	return &synth{src: src, dst: dst, wake: make(chan struct{}, 1), stop: make(chan struct{})}
+}
 
 func (s *synth) close() { s.once.Do(func() { close(s.stop) }) }
 
 func (s *synth) begin(spec runSpec) {
-	g := &genRun{spec: spec, tmpl: template(spec)}
+	g := &genRun{spec: spec, tmpl: template(spec, s.src, s.dst)}
 	s.last.Store(g)
 	s.mu.Lock()
 	s.next = g
@@ -174,12 +182,12 @@ func (s *synth) begin(spec runSpec) {
 
 // template builds one valid IPv4/UDP packet. Only port, sequence and nothing else
 // change per packet; UDP checksum 0 is valid for IPv4.
-func template(spec runSpec) []byte {
+func template(spec runSpec, from, to string) []byte {
 	p := make([]byte, ipUDP+spec.Payload)
 	p[0] = 0x45
 	binary.BigEndian.PutUint16(p[2:4], uint16(len(p)))
 	p[6], p[8], p[9] = 0x40, 64, 17
-	src, dst := netip.MustParseAddr(peerIP).As4(), netip.MustParseAddr(hostIP).As4()
+	src, dst := netip.MustParseAddr(from).As4(), netip.MustParseAddr(to).As4()
 	copy(p[12:16], src[:])
 	copy(p[16:20], dst[:])
 	var sum uint32

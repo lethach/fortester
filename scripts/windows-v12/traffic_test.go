@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -9,7 +10,7 @@ import (
 // Every generated packet must be a valid IPv4 packet the receiver accepts exactly once.
 func TestSynthRoundTrip(t *testing.T) {
 	for _, payload := range []int{minPayload, 256, maxPayload} {
-		s := newSynth()
+		s := newSynth(peerIP)
 		spec := runSpec{ID: 7, Payload: payload, Millis: 100}
 		s.recv.Store(newReceiver(spec.ID, payload))
 		s.begin(spec)
@@ -38,6 +39,17 @@ func TestSynthRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSynthAddresses(t *testing.T) {
+	for _, own := range []string{hostIP, peerIP} {
+		s := newSynth(own)
+		p := template(runSpec{ID: 1, Payload: 100}, s.src, s.dst)
+		src, dst := netip.AddrFrom4([4]byte(p[12:16])).String(), netip.AddrFrom4([4]byte(p[16:20])).String()
+		if src != own || dst == own || (dst != hostIP && dst != peerIP) {
+			t.Fatalf("%s sends %s to %s", own, src, dst)
+		}
+	}
+}
+
 func TestReceiverRejects(t *testing.T) {
 	r := newReceiver(3, 100)
 	p := make([]byte, 100)
@@ -56,7 +68,7 @@ func TestReceiverRejects(t *testing.T) {
 }
 
 func TestPacing(t *testing.T) {
-	s := newSynth()
+	s := newSynth(peerIP)
 	s.begin(runSpec{ID: 1, Payload: 1000, RateMbps: 80, Millis: 300})
 	b := make([]byte, 2048)
 	start := time.Now()
