@@ -1,0 +1,71 @@
+name: Linux and macOS baseline v0.12
+on:
+  push:
+    branches: [v0.12-measure]
+    paths: ['scripts/unix-v12/**', '.github/workflows/unix-v12.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fortester-unix-v12-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  measure:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      # Each shard is a separate VM: the unit of replication between machines.
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        shard: [1, 2, 3, 4]
+        include:
+          - os: ubuntu-24.04
+            file: nebula-linux-amd64.tar.gz
+            sha: 44bf6ae565cf7e5391ca49e8c5f9e3b825755c385eacf79a1f0d28a0b7d3fe51
+          - os: macos-15
+            file: nebula-darwin.zip
+            sha: fa9c408ec42bfd7391055ab81fb8571d4f27a046aa82481e8dab6230205a049a
+    defaults:
+      run:
+        shell: bash
+        working-directory: scripts/unix-v12
+    env:
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: scripts/unix-v12/go.sum
+      - name: Unit tests
+        run: go test ./...
+      - name: Verified Nebula release
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/${{ matrix.file }}" "https://github.com/slackhq/nebula/releases/download/v1.12.0/${{ matrix.file }}"
+          echo "${{ matrix.sha }}  $RUNNER_TEMP/${{ matrix.file }}" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/nebula"
+          case "${{ matrix.file }}" in
+            *.zip) unzip -q "$RUNNER_TEMP/${{ matrix.file }}" -d "$RUNNER_TEMP/nebula" ;;
+            *) tar -xzf "$RUNNER_TEMP/${{ matrix.file }}" -C "$RUNNER_TEMP/nebula" ;;
+          esac
+          "$RUNNER_TEMP/nebula/nebula" -version
+          go build -trimpath -o "$RUNNER_TEMP/lab" .
+      - name: Socket buffers that do not decide the result
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w net.core.rmem_max=8388608 net.core.rmem_default=8388608
+      - name: Measure
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_SHA "$RUNNER_TEMP/lab" bench \
+            -release "$RUNNER_TEMP/nebula" -out results -seed ${{ github.run_id }}${{ matrix.shard }}
+      - name: Make results readable
+        if: always()
+        run: if [ -d results ]; then sudo chmod -R a+rX results; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unix-v12-${{ matrix.os }}-${{ matrix.shard }}
+          path: scripts/unix-v12/results/
+          retention-days: 90
